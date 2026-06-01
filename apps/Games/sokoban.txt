@@ -1,0 +1,1 @@
+The Classic Sokoban game. Push the boxes to the dots.

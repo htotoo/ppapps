@@ -50,6 +50,14 @@ if ($selectedCategory === '' && count($categories) > 0) {
     $selectedCategory = $categories[0];
 }
 
+$categoryInfo = '';
+if ($selectedCategory !== '') {
+    $categoryInfoPath = $baseDir . '/' . $selectedCategory . '.txt';
+    if (file_exists($categoryInfoPath)) {
+        $categoryInfo = htmlspecialchars(file_get_contents($categoryInfoPath));
+    }
+}
+
 $apps = [];
 if ($selectedCategory !== '') {
     $targetDir = $baseDir . '/' . $selectedCategory;
@@ -184,6 +192,8 @@ if ($selectedCategory !== '') {
             </aside>
 
             <main class="w-full md:w-3/4">
+                
+
                 <?php if ($selectedCategory === ''): ?>
                     <div class="text-center py-20 text-gray-500">Select a category from the list.</div>
                 <?php elseif (empty($apps)): ?>
@@ -192,7 +202,9 @@ if ($selectedCategory !== '') {
                     </div>
                 <?php else: ?>
                     <h2 class="text-2xl font-bold text-white mb-6 capitalize"><?= htmlspecialchars($selectedCategory) ?> <span class="text-gray-600 text-sm font-normal">(<?= count($apps) ?> app<?= count($apps) > 1 ? 's' : '' ?>)</span></h2>
-                    
+                <?php if ($categoryInfo !== ''): ?>
+                    <div class="mb-6 bg-green-900/30 border border-green-700 text-green-100 rounded-lg px-4 py-3 whitespace-pre-wrap"><?= $categoryInfo ?></div>
+                <?php endif; ?>    
                     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6">
                         <?php foreach ($apps as $app): ?>
                             <?php $safeId = htmlspecialchars($app['name']); ?>

@@ -1,0 +1,1 @@
+Detects nearby GNSS / GPS interference using real DO-260B / GPSJam.org aviation integrity metrics (NIS, NACp, DRP)

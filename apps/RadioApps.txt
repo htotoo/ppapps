@@ -1,0 +1,2 @@
+After the 2027.01.01 nightly firmware, portapack supports Standalone apps with radio control.
+These apps uses this feature.

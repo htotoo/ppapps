@@ -1,8 +1,37 @@
 <?php
 $baseDir = __DIR__ . '/apps';
+$packDir = __DIR__ . '/packs';
 
 if (!is_dir($baseDir)) {
     mkdir($baseDir, 0755, true);
+}
+
+if (isset($_GET['pack'])) {
+    $pack = $_GET['pack'];
+
+    if (!is_string($pack) || !preg_match('/^[a-zA-Z0-9_-]+$/D', $pack)) {
+        http_response_code(400);
+        die('Security Error: Invalid pack name!');
+    }
+
+    if (!is_file($packDir . '/' . $pack . '.ppapps.tar')) {
+        http_response_code(404);
+        die('Error: Pack not found!');
+    }
+
+    $counter = fopen($packDir . '/' . $pack . '.cnt', 'c+');
+    if ($counter !== false) {
+        if (flock($counter, LOCK_EX)) {
+            $count = (int)stream_get_contents($counter) + 1;
+            ftruncate($counter, 0);
+            rewind($counter);
+            fwrite($counter, (string)$count);
+        }
+        fclose($counter);
+    }
+
+    header('Location: packs/' . $pack . '.ppapps.tar');
+    exit;
 }
 
 if (isset($_GET['cat']) && isset($_GET['download'])) {
@@ -38,7 +67,8 @@ if (isset($_GET['cat']) && isset($_GET['download'])) {
 $categories = array_filter(glob($baseDir . '/*'), 'is_dir');
 $categories = array_map('basename', $categories);
 
-$selectedCategory = $_GET['cat'] ?? '';
+$showPacks = ($_GET['view'] ?? '') === 'packs';
+$selectedCategory = $showPacks ? '' : ($_GET['cat'] ?? '');
 
 if ($selectedCategory !== '' && !preg_match('/^[a-zA-Z0-9_-]+$/', $selectedCategory)) {
     die('Security Error: Invalid category format!');
@@ -48,7 +78,7 @@ if ($selectedCategory !== '' && !in_array($selectedCategory, $categories)) {
     $selectedCategory = '';
 }
 
-if ($selectedCategory === '' && count($categories) > 0) {
+if (!$showPacks && $selectedCategory === '' && count($categories) > 0) {
     $selectedCategory = $categories[0];
 }
 
@@ -121,6 +151,62 @@ if ($selectedCategory !== '') {
         }
     }
 }
+
+function tarAppNames($tarPath)
+{
+    $names = [];
+    $tar = fopen($tarPath, 'rb');
+    if ($tar === false) {
+        return $names;
+    }
+    while (strlen($header = (string)fread($tar, 512)) === 512 && $header[0] !== "\0") {
+        if (preg_match('#^APPS/([a-zA-Z0-9_-]+)\.ppmp\0#', $header, $match)) {
+            $names[] = $match[1];
+        }
+        $size = (int)octdec(trim(substr($header, 124, 12), " \0"));
+        fseek($tar, (int)ceil($size / 512) * 512, SEEK_CUR);
+    }
+    fclose($tar);
+    return $names;
+}
+
+$packs = [];
+if ($showPacks) {
+    $packList = is_file($packDir . '/packs.json') ? json_decode(file_get_contents($packDir . '/packs.json'), true) : [];
+    $packList = is_array($packList) ? $packList : [];
+    unset($packList['all']);
+
+    if (is_file($packDir . '/all.ppapps.tar')) {
+        $packList = ['all' => tarAppNames($packDir . '/all.ppapps.tar')] + $packList;
+    }
+
+    foreach ($packList as $packName => $packApps) {
+        $packName = (string)$packName;
+        $tarPath = $packDir . '/' . $packName . '.ppapps.tar';
+        if (!preg_match('/^[a-zA-Z0-9_-]+$/D', $packName) || !is_array($packApps) || !is_file($tarPath)) {
+            continue;
+        }
+
+        $items = [];
+        foreach ($packApps as $appName) {
+            if (!is_string($appName) || !preg_match('/^[a-zA-Z0-9_-]+$/D', $appName)) {
+                continue;
+            }
+            $txtFiles = glob($baseDir . '/*/' . $appName . '.txt');
+            $items[$appName] = empty($txtFiles) ? '' : trim(file_get_contents($txtFiles[0]));
+        }
+
+        $cntPath = $packDir . '/' . $packName . '.cnt';
+
+        $packs[] = [
+            'name' => $packName,
+            'apps' => $items,
+            'size' => filesize($tarPath),
+            'version' => date('Y.m.d', filemtime($tarPath)),
+            'downloads' => is_file($cntPath) ? (int)file_get_contents($cntPath) : 0
+        ];
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -176,6 +262,14 @@ if ($selectedCategory !== '') {
                     <?php endif; ?>
                 </nav>
 
+                <h2 class="text-xl font-bold text-white mt-10 mb-4 uppercase tracking-wider text-sm border-b border-gray-700 pb-2">Bundles</h2>
+                <nav class="flex flex-col space-y-2">
+                    <a href="?view=packs" 
+                       class="px-4 py-2 rounded-md transition-colors duration-200 <?= $showPacks ? 'bg-gray-800 border-l-4 border-green-500 text-white font-semibold' : 'hover:bg-gray-800 text-gray-400 hover:text-white' ?>">
+                        Packs
+                    </a>
+                </nav>
+
                 <h2 class="text-xl font-bold text-white mt-10 mb-4 uppercase tracking-wider text-sm border-b border-gray-700 pb-2">Links</h2>
                 <nav class="flex flex-col space-y-2">
                     <a href="https://hackrf.app" target="_blank" class="px-4 py-2 rounded-md transition-colors duration-200 hover:bg-gray-800 text-gray-400 hover:text-white flex items-center justify-between group">
@@ -204,7 +298,65 @@ if ($selectedCategory !== '') {
             <main class="w-full md:w-3/4">
                 
 
-                <?php if ($selectedCategory === ''): ?>
+                <?php if ($showPacks): ?>
+                    <?php if (empty($packs)): ?>
+                        <div class="text-center py-20 bg-gray-800 rounded-xl border border-gray-700">
+                            <p class="text-gray-400">No packs are available yet.</p>
+                        </div>
+                    <?php else: ?>
+                        <h2 class="text-2xl font-bold text-white mb-2">Packs <span class="text-gray-600 text-sm font-normal">(<?= count($packs) ?>)</span></h2>
+                        <p class="text-sm text-gray-400 mb-6">Install a whole set of apps in one step. Use <strong class="text-green-400">Install to PortaPack</strong> in Chrome, or download the pack, copy it to <code class="bg-gray-800 text-green-400 px-1 rounded">/FIRMWARE</code> and open it with the Flash Utility.</p>
+                        <div class="space-y-6">
+                            <?php foreach ($packs as $pack): ?>
+                                <div class="bg-gray-800 rounded-xl border border-gray-700 shadow-lg p-5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <h3 class="text-xl font-bold text-white font-mono uppercase"><?= htmlspecialchars($pack['name'] === 'all' ? 'All apps' : str_replace('_', ' ', $pack['name'])) ?></h3>
+                                            <span class="text-xs font-mono text-green-400 bg-gray-900 px-2 py-1 rounded border border-green-900">v<?= $pack['version'] ?></span>
+                                        </div>
+                                        <div class="flex items-center gap-3 text-xs text-gray-400">
+                                            <span><?= count($pack['apps']) ?> app<?= count($pack['apps']) === 1 ? '' : 's' ?> • <?= number_format($pack['size'] / 1024, 1) ?> KB</span>
+                                            <div class="flex items-center bg-gray-900 px-2 py-1 rounded border border-gray-700" title="Total downloads">
+                                                <svg class="w-3 h-3 mr-1 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                                                <span class="pp-dl-count"><?= $pack['downloads'] ?></span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <details class="mb-4 bg-gray-900 rounded-lg border border-gray-700">
+                                        <summary class="cursor-pointer px-4 py-2 text-sm text-gray-300 hover:text-white">
+                                            <?= htmlspecialchars(implode(', ', array_keys($pack['apps']))) ?>
+                                        </summary>
+                                        <ul class="divide-y divide-gray-800 border-t border-gray-700">
+                                            <?php foreach ($pack['apps'] as $appName => $appDesc): ?>
+                                                <li class="px-4 py-2 sm:flex sm:gap-4">
+                                                    <span class="block sm:w-40 shrink-0 font-mono text-sm text-green-400 break-all"><?= htmlspecialchars($appName) ?></span>
+                                                    <span class="text-sm text-gray-400 whitespace-pre-wrap"><?= htmlspecialchars($appDesc !== '' ? $appDesc : 'No description available.') ?></span>
+                                                </li>
+                                            <?php endforeach; ?>
+                                        </ul>
+                                    </details>
+
+                                    <div class="flex gap-2">
+                                        <a href="?pack=<?= urlencode($pack['name']) ?>" 
+                                           class="flex-1 text-center bg-gray-700 hover:bg-gray-600 text-white font-bold py-2 px-3 rounded transition-colors border border-gray-600 hover:border-gray-500 text-sm">
+                                            Download
+                                        </a>
+                                        <button type="button"
+                                                data-upload-url="?pack=<?= urlencode($pack['name']) ?>"
+                                                data-app-filename="<?= htmlspecialchars($pack['name'] . '.ppapps.tar') ?>"
+                                                data-pack="1"
+                                                onclick="uploadAppToPP(this)"
+                                                title="Upload and install on PortaPack via USB Serial (Chrome)"
+                                                class="flex-1 text-center bg-green-700 hover:bg-green-600 text-white font-bold py-2 px-3 rounded transition-colors border border-green-600 hover:border-green-400 text-sm">
+                                            Install to PortaPack
+                                        </button>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
+                <?php elseif ($selectedCategory === ''): ?>
                     <div class="text-center py-20 text-gray-500">Select a category from the list.</div>
                 <?php elseif (empty($apps)): ?>
                     <div class="text-center py-20 bg-gray-800 rounded-xl border border-gray-700">
@@ -306,7 +458,7 @@ if ($selectedCategory !== '') {
             <div class="px-5 py-4 border-b border-gray-700 flex items-center justify-between">
                 <div>
                     <h3 class="text-lg font-bold text-white flex items-center space-x-2">
-                        <span class="neon-green">Upload to PP</span>
+                        <span id="pp-modal-title" class="neon-green">Upload to PP</span>
                     </h3>
                     <p id="pp-modal-target" class="text-xs font-mono text-gray-400 mt-0.5">/APPS/</p>
                 </div>
@@ -683,6 +835,7 @@ if ($selectedCategory !== '') {
         }
 
         function openModal(remotePath) {
+            document.getElementById('pp-modal-title').textContent = remotePath.endsWith('.ppapps.tar') ? 'Install to PortaPack' : 'Upload to PP';
             targetEl.textContent = remotePath;
             statusEl.textContent = 'Connecting to PortaPack...';
             statusEl.className = 'text-sm text-gray-200';
@@ -738,12 +891,52 @@ if ($selectedCategory !== '') {
             updateConnectionUI();
         };
 
+        function listPackFiles(data) {
+            const decoder = new TextDecoder('latin1');
+            const field = (from, len) => decoder.decode(data.subarray(from, from + len)).split('\0')[0];
+            const files = [];
+            let pos = 0;
+
+            while (pos + 512 <= data.length && data[pos] !== 0) {
+                const name = field(pos, 100);
+                const size = parseInt(field(pos + 124, 12), 8);
+                const type = field(pos + 156, 1);
+                if ((type !== '0' && type !== '') || !/^APPS\/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(name) ||
+                    !Number.isInteger(size) || pos + 512 + size > data.length) {
+                    throw new Error('Invalid app pack: unexpected entry "' + name + '".');
+                }
+                files.push({ path: '/' + name, size });
+                pos += 512 + Math.ceil(size / 512) * 512;
+            }
+
+            if (files.length === 0) {
+                throw new Error('Invalid app pack: no apps found.');
+            }
+            return files;
+        }
+
+        async function getRemoteSize(path) {
+            const res = await ppSerial.sendCommand('filesize ' + path, 5000);
+            const match = res.match(/^\s*(\d+)\s*$/m);
+            return match ? parseInt(match[1], 10) : -1;
+        }
+
+        async function ensureDir(dir) {
+            statusEl.textContent = 'Ensuring ' + dir + ' directory exists...';
+            const res = await ppSerial.sendCommand('mkdir ' + dir, 5000);
+            if (!/\bok\b/i.test(res) && !/already exists/i.test(res)) {
+                throw new Error('Failed to access ' + dir + ' on SD card: ' + (res || 'no response'));
+            }
+        }
+
         window.uploadAppToPP = async function(buttonEl) {
             if (isUploading) return;
 
             const uploadUrl = buttonEl.dataset.uploadUrl;
             const filename = buttonEl.dataset.appFilename;
-            const remotePath = '/APPS/' + filename;
+            const isPack = buttonEl.dataset.pack === '1';
+            const remoteDir = isPack ? '/FIRMWARE' : '/APPS';
+            const remotePath = remoteDir + '/' + filename;
 
             if (!('serial' in navigator)) {
                 openModal(remotePath);
@@ -755,7 +948,7 @@ if ($selectedCategory !== '') {
                 return;
             }
 
-            if (('fopen ' + remotePath).length >= 63) {
+            if (('filesize ' + remotePath).length >= 63) {
                 openModal(remotePath);
                 setModalFinished(
                     false,
@@ -793,7 +986,7 @@ if ($selectedCategory !== '') {
                     throw new Error('Server returned HTTP ' + resp.status + ' while downloading ' + filename + '.');
                 }
                 const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-                if (contentType.includes('text/html') && !resp.url.toLowerCase().endsWith('.ppmp')) {
+                if (contentType.includes('text/html') && !resp.url.toLowerCase().endsWith(isPack ? '.ppapps.tar' : '.ppmp')) {
                     const text = await resp.text();
                     throw new Error('Server error: ' + text.slice(0, 200));
                 }
@@ -803,6 +996,7 @@ if ($selectedCategory !== '') {
                 if (fileData.length === 0) {
                     throw new Error('Downloaded file is empty.');
                 }
+                const packFiles = isPack ? listPackFiles(fileData) : [];
 
                 // Update the visible download counter badge on this card
                 const cardEl = buttonEl.closest('.bg-gray-800');
@@ -835,10 +1029,10 @@ if ($selectedCategory !== '') {
                 await ppSerial.sendCommand('fclose', 3000);
 
                 // Ensure /APPS directory exists
-                statusEl.textContent = 'Ensuring /APPS directory exists...';
-                const mkdirRes = await ppSerial.sendCommand('mkdir /APPS', 5000);
-                if (!/\bok\b/i.test(mkdirRes) && !/already exists/i.test(mkdirRes)) {
-                    throw new Error('Failed to access /APPS on SD card: ' + (mkdirRes || 'no response'));
+                await ensureDir('/APPS');
+                if (isPack) {
+                    await ensureDir(remoteDir);
+                    await ppSerial.sendCommand('unlink ' + remotePath, 5000);
                 }
 
                 // Open and truncate target file so existing files are overwritten cleanly
@@ -907,18 +1101,38 @@ if ($selectedCategory !== '') {
                 }
 
                 statusEl.textContent = 'Verifying uploaded file size...';
-                const sizeRes = await ppSerial.sendCommand('filesize ' + remotePath, 5000);
-                const sizeMatch = sizeRes.match(/^\s*(\d+)\s*$/m);
-                const remoteSize = sizeMatch ? parseInt(sizeMatch[1], 10) : -1;
+                const remoteSize = await getRemoteSize(remotePath);
                 if (remoteSize !== fileData.length) {
                     throw new Error('Size verification failed (expected ' + fileData.length + ' bytes, got ' + remoteSize + ' bytes).');
                 }
 
+                if (isPack && abortRequested) {
+                    throw new Error('CANCELLED');
+                }
                 uploadIncomplete = false;
+
+                if (isPack) {
+                    cancelBtn.classList.add('hidden');
+                    statusEl.textContent = 'Installing apps, do not disconnect...';
+                    const flashRes = await ppSerial.sendCommand('flash ' + remotePath, 600000);
+                    if (!/Flashing started/i.test(flashRes) || /error|not found/i.test(flashRes)) {
+                        throw new Error('Install failed (is your firmware up to date?): ' + (flashRes || 'no response'));
+                    }
+
+                    statusEl.textContent = 'Verifying installed apps...';
+                    for (const file of packFiles) {
+                        if (await getRemoteSize(file.path) !== file.size) {
+                            throw new Error('Install verification failed for ' + file.path + '.');
+                        }
+                    }
+                }
+
                 const totalSec = ((performance.now() - startTime) / 1000).toFixed(1);
                 setModalFinished(
                     true,
-                    'Upload complete! ' + filename + ' saved to /APPS (' + formatKB(fileData.length) + ' KB in ' + totalSec + 's).'
+                    isPack
+                        ? 'Install complete! ' + packFiles.length + ' apps installed to /APPS in ' + totalSec + 's.'
+                        : 'Upload complete! ' + filename + ' saved to /APPS (' + formatKB(fileData.length) + ' KB in ' + totalSec + 's).'
                 );
             } catch (err) {
                 const wasCancelled = err && err.message === 'CANCELLED';

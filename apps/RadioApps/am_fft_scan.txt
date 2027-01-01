@@ -1,0 +1,1 @@
+Scans regions for AM communication, and locks in if found something. Great to listen to aviation bands for example.
